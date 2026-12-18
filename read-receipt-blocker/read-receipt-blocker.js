@@ -2,7 +2,6 @@
 const FEATURES = [
   { id: 'tab-manager-container',  label: 'Tab Manager' },
   { id: 'gemini-frame',           label: 'Gemini' },
-  { id: 'pr-dashboard-container', label: 'GitHub' },
   { id: 'json-viewer-container',  label: 'JSON Viewer' },
   { id: 'notes-container',        label: 'Notes' },
 ];
@@ -158,12 +157,11 @@ async function renderPanel() {
   const container = document.getElementById('read-receipt-container');
   if (!container) return;
 
-  // Load feature states and PR Dashboard server URL
+  // Load feature states and settings
   const stored = await chrome.storage.local.get([
-    'htspFeatures', 'prDashboardUrl', 'defaultTab', 'themeMode', 'tabAutoSleepMinutes'
+    'htspFeatures', 'defaultTab', 'themeMode', 'tabAutoSleepMinutes'
   ]);
   const featureStates = stored.htspFeatures || {};
-  const prDashboardUrl = stored.prDashboardUrl || 'http://127.0.0.1:8765';
   const defaultTab = stored.defaultTab || 'tab-manager-container';
   const themeMode = stored.themeMode || 'system';
   const tabAutoSleepMinutes = typeof stored.tabAutoSleepMinutes === 'number'
@@ -268,21 +266,6 @@ async function renderPanel() {
       </div>
 
       <div class="setting-group">
-        <div class="setting-section-header">PR Dashboard</div>
-        <div class="setting-section-card">
-          <div class="setting-item dedupe-setting">
-            <label class="setting-text" for="prd-url-input">
-              <span class="setting-title">Local Backend URL</span>
-            </label>
-            <div class="dedupe-input-row">
-              <input type="url" id="prd-url-input" placeholder="http://127.0.0.1:8765" value="${escapeSettingHtml(prDashboardUrl)}">
-              <button type="button" id="prd-url-save-btn" class="dedupe-add-btn">Save</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="setting-group">
         <div class="setting-section-header">Features</div>
         <div class="setting-section-card rrb-features-grid">
           ${featureTogglesHtml}
@@ -327,40 +310,6 @@ async function renderPanel() {
   });
 
    renderDedupePatterns();
-
-  // PR Dashboard URL handler
-  const prdUrlInput = document.getElementById('prd-url-input');
-  const prdUrlSaveBtn = document.getElementById('prd-url-save-btn');
-  async function savePrdUrl() {
-    const val = (prdUrlInput.value || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:8765';
-    try {
-      const u = new URL(val);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('Invalid protocol');
-    } catch (_) {
-      prdUrlSaveBtn.textContent = 'Invalid';
-      prdUrlSaveBtn.classList.add('is-error');
-      setTimeout(() => {
-        prdUrlSaveBtn.textContent = 'Save';
-        prdUrlSaveBtn.classList.remove('is-error');
-      }, 1500);
-      return;
-    }
-    await chrome.storage.local.set({ prDashboardUrl: val });
-    prdUrlInput.value = val;
-    prdUrlSaveBtn.textContent = 'Saved';
-    prdUrlSaveBtn.classList.add('is-saved');
-    setTimeout(() => {
-      prdUrlSaveBtn.textContent = 'Save';
-      prdUrlSaveBtn.classList.remove('is-saved');
-    }, 1500);
-  }
-  prdUrlSaveBtn.addEventListener('click', savePrdUrl);
-  prdUrlInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      savePrdUrl();
-    }
-  });
 
   // Theme mode segmented control handler
   container.querySelectorAll('.rrb-seg-btn').forEach(btn => {
@@ -427,12 +376,9 @@ async function renderPanel() {
     }
 
     await chrome.storage.local.remove([
-      'dedupePatterns', 'htspFeatures', 'prDashboardUrl', 'prDashboardState',
+      'dedupePatterns', 'htspFeatures',
       'defaultTab', 'themeMode', 'collapsedGroups', 'tabAutoSleepMinutes'
     ]);
-    if (chrome.storage.session) {
-      await chrome.storage.session.remove('prDashboardSession');
-    }
     dedupePatterns = [];
     if (typeof applyThemeMode === 'function') applyThemeMode('system');
     await loadFeatureStates();

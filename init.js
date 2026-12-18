@@ -5,7 +5,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     defaultTab,
     'tab-manager-container',
     'gemini-frame',
-    'pr-dashboard-container',
     'json-viewer-container',
     'notes-container',
     'read-receipt-container',

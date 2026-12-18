@@ -42,21 +42,6 @@ Embeds Google Gemini directly inside the Side Panel - no tab switching needed (l
 
 ---
 
-### PR Dashboard
-
-> Local, read-only GitHub Pull Request viewer powered by `gh` CLI (`pr-dashboard/pr_dashboard.py`).
-
-- Browse, filter (`open` / `merged` / `closed` / `all`), and search pull requests by number, title, or branch
-- Read PR descriptions, reviews, collapsed bot/AI reviews, review threads, timeline events, CI checks, and merge conflict warnings
-- Supports HTSP Light/Dark theme and opens GitHub links directly in browser tabs
-- Install/manage the local backend service from inside your target git repository:
-  ```bash
-  PR_DASHBOARD_REPO=/path/to/repo bash pr-dashboard/pr-dashboard-service.sh install
-  ```
-- Optional environment variables: `PR_DASHBOARD_PORT` (default `8765`), `PR_DASHBOARD_AUTHOR` (defaults to active `gh` user; set `*` for all authors)
-
----
-
 ### Notes
 
 > Persistent scratchpad living inside the Side Panel - auto-saved locally across browser restarts and synced across windows.
@@ -95,8 +80,7 @@ Adds a **Save image as** sub-menu to the browser context menu on any image.
 | **Theme** | Switch between `System`, `Light`, and `Dark` appearance |
 | **Default Startup Tab** | Choose which tab opens first when launching the extension |
 | **Tab Auto-Sleep** | Automatically discard inactive tabs while the Side Panel is open (`Off`, `5`, `15`, `30`, `60 min`) |
-| **Feature Visibility** | Toggle Tab Manager, Gemini, GitHub, JSON Viewer, and Notes on/off individually |
-| **PR Dashboard URL** | Configure the local backend URL (default `http://127.0.0.1:8765`) |
+| **Feature Visibility** | Toggle Tab Manager, Gemini, JSON Viewer, and Notes on/off individually |
 | **Dedupe Patterns** | Define URL keywords for smart duplicate detection |
 | **Shortcuts** | Quick reference for keyboard and selection shortcuts |
 | **Reset Settings** | One-click restore to defaults (with confirmation) |

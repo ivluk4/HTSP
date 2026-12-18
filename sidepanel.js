@@ -74,12 +74,7 @@ function switchTab(targetId) {
   const allTabs = document.querySelectorAll('.tab');
   const iframesAndContainers = document.querySelectorAll('.ai-frame');
   const dropdownContent = document.getElementById('dropdown-content');
-  const prevTargetId = activeTargetId;
   activeTargetId = targetId;
-
-  if (prevTargetId === 'pr-dashboard-container' && targetId !== 'pr-dashboard-container') {
-    if (typeof onPrDashboardDeactivated === 'function') onPrDashboardDeactivated();
-  }
 
   iframesAndContainers.forEach(c => c.classList.add('hidden'));
   const target = document.getElementById(targetId);
@@ -99,9 +94,6 @@ function switchTab(targetId) {
     // manager so any events that arrived while it was hidden are reflected
     // immediately, not from a potentially stale cache snapshot.
     forceRefreshRender();
-  }
-  if (targetId === 'pr-dashboard-container') {
-    if (typeof onPrDashboardActivated === 'function') onPrDashboardActivated();
   }
   if (targetId === 'json-viewer-container') {
     if (typeof onJsonViewerActivated === 'function') onJsonViewerActivated();
@@ -259,7 +251,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!isCmdK && !isSlash) return;
     const searchMap = {
       'tab-manager-container': '#tm-search',
-      'pr-dashboard-container': '#prd-q',
       'json-viewer-container': '#jv-search',
       'notes-container': '#notes-search'
     };
