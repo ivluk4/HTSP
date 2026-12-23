@@ -16,6 +16,105 @@
   let searchQuery = '';
   let currentMatchIndex = 0;
   let currentMatchCount = 0;
+  const MAX_UNDO_STEPS = 100;
+  const MAX_DELETED_NOTES = 20;
+  const UNDO_COALESCE_MS = 2000;
+  const noteHistory = new Map();
+  const deletedNotesStack = [];
+  const restoredNotesRedoStack = [];
+
+  function getNoteHistory(note) {
+    if (!note) return null;
+    let entry = noteHistory.get(note.id);
+    if (!entry) {
+      entry = {
+        undoStack: [{
+          value: note.content || '',
+          selectionStart: 0,
+          selectionEnd: 0
+        }],
+        redoStack: [],
+        lastInputAt: 0,
+        lastKind: '',
+        lastChar: '',
+        lastCursor: 0
+      };
+      noteHistory.set(note.id, entry);
+    }
+    return entry;
+  }
+
+  function pushNoteHistory(note, snapshot, { coalesce = false, kind = '', char = '' } = {}) {
+    const entry = getNoteHistory(note);
+    if (!entry) return;
+    const stack = entry.undoStack;
+    const top = stack[stack.length - 1];
+    if (top && top.value === snapshot.value) {
+      top.selectionStart = snapshot.selectionStart;
+      top.selectionEnd = snapshot.selectionEnd;
+      return;
+    }
+
+    const now = Date.now();
+    const canCoalesce =
+      coalesce &&
+      stack.length > 1 &&
+      kind &&
+      entry.lastKind === kind &&
+      now - entry.lastInputAt < UNDO_COALESCE_MS;
+
+    if (canCoalesce) {
+      stack[stack.length - 1] = snapshot;
+    } else {
+      stack.push(snapshot);
+      if (stack.length > MAX_UNDO_STEPS) {
+        stack.shift();
+      }
+    }
+
+    entry.redoStack = [];
+    entry.lastInputAt = now;
+    entry.lastKind = kind;
+    entry.lastChar = char;
+    entry.lastCursor = snapshot.selectionStart;
+  }
+
+  function applyBodySnapshot(bodyInput, active, snapshot) {
+    bodyInput.value = snapshot.value;
+    const maxLen = snapshot.value.length;
+    bodyInput.selectionStart = Math.min(snapshot.selectionStart, maxLen);
+    bodyInput.selectionEnd = Math.min(snapshot.selectionEnd, maxLen);
+    active.content = snapshot.value;
+    active.updatedAt = Date.now();
+    updateStats(active.content);
+    if (searchQuery) renderHighlights({ scroll: false });
+    scheduleSave();
+  }
+
+  function undoBodyEdit(bodyInput) {
+    const active = getActiveNote();
+    if (!active) return false;
+    const entry = getNoteHistory(active);
+    if (!entry || entry.undoStack.length <= 1) return false;
+    const current = entry.undoStack.pop();
+    entry.redoStack.push(current);
+    entry.lastKind = '';
+    const prev = entry.undoStack[entry.undoStack.length - 1];
+    applyBodySnapshot(bodyInput, active, prev);
+    return true;
+  }
+
+  function redoBodyEdit(bodyInput) {
+    const active = getActiveNote();
+    if (!active) return false;
+    const entry = getNoteHistory(active);
+    if (!entry || entry.redoStack.length === 0) return false;
+    const next = entry.redoStack.pop();
+    entry.undoStack.push(next);
+    entry.lastKind = '';
+    applyBodySnapshot(bodyInput, active, next);
+    return true;
+  }
 
   function escapeHtml(str) {
     return str
@@ -216,6 +315,7 @@
 
     const active = getActiveNote();
     if (active) {
+      getNoteHistory(active);
       if (bodyInput.value !== (active.content || '')) {
         bodyInput.value = active.content || '';
       }
@@ -296,9 +396,57 @@
       }
     });
 
-    document.addEventListener('keydown', (e) => {
+    document.addEventListener('keydown', async (e) => {
       if (e.key === 'Escape' && menu.classList.contains('open')) {
         closeMenu();
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const isUndo = mod && !e.shiftKey && !e.altKey && key === 'z';
+      const isRedo = mod && !e.altKey && ((key === 'y' && !e.shiftKey) || (key === 'z' && e.shiftKey));
+      if ((!isUndo && !isRedo) || root.classList.contains('hidden')) return;
+      if (document.querySelector('.notes-dialog-overlay')) return;
+      if (e.target === bodyInput || e.target === searchInput) return;
+
+      if (isUndo) {
+        if (deletedNotesStack.length === 0) return;
+        e.preventDefault();
+        const restored = deletedNotesStack.pop();
+        const insertAt = Math.min(restored.index, state.notes.length);
+        state.notes.splice(insertAt, 0, restored.note);
+        state.activeId = restored.note.id;
+        restoredNotesRedoStack.push(restored.note.id);
+        dirty = true;
+        await persistNow();
+        render();
+        const statusEl = root.querySelector('#notes-status');
+        if (statusEl) statusEl.textContent = 'Restored deleted note · Ctrl+Y to redo';
+        return;
+      }
+
+      if (isRedo) {
+        if (restoredNotesRedoStack.length === 0 || state.notes.length <= 1) return;
+        const targetId = restoredNotesRedoStack.pop();
+        const idx = state.notes.findIndex(n => n.id === targetId);
+        if (idx === -1) return;
+        e.preventDefault();
+        deletedNotesStack.push({
+          note: { ...state.notes[idx] },
+          index: idx
+        });
+        if (deletedNotesStack.length > MAX_DELETED_NOTES) {
+          deletedNotesStack.shift();
+        }
+        state.notes = state.notes.filter(n => n.id !== targetId);
+        if (state.activeId === targetId) {
+          state.activeId = state.notes[0].id;
+        }
+        dirty = true;
+        await persistNow();
+        render();
+        const statusEl = root.querySelector('#notes-status');
+        if (statusEl) statusEl.textContent = 'Note deleted · Ctrl+Z to undo';
       }
     });
 
@@ -463,12 +611,26 @@
       deleteBtn.classList.remove('confirm');
       deleteBtn.dataset.confirm = '';
 
+      const deletedIndex = state.notes.findIndex(n => n.id === state.activeId);
+      if (deletedIndex !== -1) {
+        deletedNotesStack.push({
+          note: { ...state.notes[deletedIndex] },
+          index: deletedIndex
+        });
+        if (deletedNotesStack.length > MAX_DELETED_NOTES) {
+          deletedNotesStack.shift();
+        }
+        restoredNotesRedoStack.length = 0;
+      }
+
       state.notes = state.notes.filter(n => n.id !== state.activeId);
       state.activeId = state.notes[0].id;
       dirty = true;
       await persistNow();
       closeMenu();
       render();
+      const statusEl = root.querySelector('#notes-status');
+      if (statusEl) statusEl.textContent = 'Note deleted · Ctrl+Z to undo';
     });
 
     bodyInput.addEventListener('scroll', () => {
@@ -476,9 +638,63 @@
       highlightsEl.scrollLeft = bodyInput.scrollLeft;
     });
 
-    bodyInput.addEventListener('input', () => {
+    bodyInput.addEventListener('input', (e) => {
       const active = getActiveNote();
       if (!active) return;
+      const entry = getNoteHistory(active);
+      const prevTop = entry.undoStack[entry.undoStack.length - 1];
+      const prevVal = prevTop ? prevTop.value : '';
+      const nextVal = bodyInput.value;
+      const nextCursor = bodyInput.selectionStart;
+      const delta = nextVal.length - prevVal.length;
+      const inputType = e.inputType || '';
+
+      let coalesce = false;
+      let kind = '';
+      let char = '';
+
+      const isInsertType =
+        inputType === 'insertText' ||
+        inputType === 'insertCompositionText' ||
+        inputType === 'insertFromComposition' ||
+        (e.isComposing && delta >= 0);
+
+      const isSingleDelete =
+        (inputType === 'deleteContentBackward' || inputType === 'deleteContentForward') &&
+        delta === -1;
+
+      if (isInsertType && delta >= -1 && delta <= 4) {
+        const ch = nextCursor > 0 ? nextVal[nextCursor - 1] : '';
+        if (ch !== '\n') {
+          kind = 'insert';
+          char = ch;
+          const isWordBoundary = /\s/.test(entry.lastChar) && /\S/.test(ch);
+          const isContiguous =
+            Math.abs(nextCursor - entry.lastCursor) <= 2 || e.isComposing;
+          coalesce = entry.lastKind === 'insert' && isContiguous && !isWordBoundary;
+        }
+      } else if (isSingleDelete) {
+        const deletedChar = prevVal[nextCursor] || '';
+        if (deletedChar !== '\n') {
+          kind = 'delete';
+          char = deletedChar;
+          const isWordBoundary = /\s/.test(entry.lastChar) && /\S/.test(deletedChar);
+          const isContiguous =
+            nextCursor === entry.lastCursor - 1 || nextCursor === entry.lastCursor;
+          coalesce = entry.lastKind === 'delete' && isContiguous && !isWordBoundary;
+        }
+      }
+
+      pushNoteHistory(
+        active,
+        {
+          value: nextVal,
+          selectionStart: nextCursor,
+          selectionEnd: bodyInput.selectionEnd
+        },
+        { coalesce, kind, char }
+      );
+
       active.content = bodyInput.value;
       active.updatedAt = Date.now();
       updateStats(active.content);
@@ -487,6 +703,21 @@
     });
 
     bodyInput.addEventListener('keydown', (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undoBodyEdit(bodyInput);
+          return;
+        }
+        if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+          e.preventDefault();
+          redoBodyEdit(bodyInput);
+          return;
+        }
+      }
+
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const start = bodyInput.selectionStart;
         const end = bodyInput.selectionEnd;
@@ -520,6 +751,11 @@
 
             const active = getActiveNote();
             if (active) {
+              pushNoteHistory(active, {
+                value: bodyInput.value,
+                selectionStart: bodyInput.selectionStart,
+                selectionEnd: bodyInput.selectionEnd
+              });
               active.content = bodyInput.value;
               active.updatedAt = Date.now();
               updateStats(active.content);

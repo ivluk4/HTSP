@@ -1,6 +1,6 @@
 {
   "name": "HTSP",
-  "version": "4.1.1",
+  "version": "4.1.2",
   "manifest_version": 3,
   "description": "Help Tools Side Panel",
   "host_permissions": [
