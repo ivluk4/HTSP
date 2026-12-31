@@ -3,7 +3,8 @@
 
 Usage:
     cd <repo> && python3 /path/to/pr_dashboard.py     # serves http://127.0.0.1:8765
-    PR_DASHBOARD_REPO=<repo> python3 /path/to/pr_dashboard.py   # repo to read, when not started inside it
+    PR_DASHBOARD_REPO=<repo> python3 /path/to/pr_dashboard.py   # single repo (path, owner/repo, or GitHub URL)
+    PR_DASHBOARD_REPOS=<r1>,<r2> python3 /path/to/pr_dashboard.py  # multiple repos (comma-separated)
     PR_DASHBOARD_PORT=9000 python3 /path/to/pr_dashboard.py
 
 Strictly read-only: only `gh pr list/view/diff` and fixed GraphQL *queries* (review threads, timeline)
@@ -168,57 +169,181 @@ def run(cmd, cwd, timeout):
     return proc.returncode, out, err
 
 
-def find_repo_root():
-    """The repository whose pull requests are shown: PR_DASHBOARD_REPO, else the current directory's."""
-    start = Path(os.environ.get("PR_DASHBOARD_REPO") or Path.cwd()).expanduser()
-    rc, out, _ = run(["git", "rev-parse", "--show-toplevel"], start, 10)
-    if rc == 0 and out.strip():
-        return Path(out.strip())
-    sys.exit("Not inside a git repository (%s). Start it from the repo or set PR_DASHBOARD_REPO=<path>." % start)
+_GITHUB_REPO_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
+_REPO_SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
 
-ROOT = find_repo_root()
+def _split_repo_specs(raw):
+    return [part.strip() for part in re.split(r"[,;\n]+", raw or "") if part.strip()]
 
 
-_meta_cache = {}
-_meta_lock = threading.Lock()
-_DETAIL_POOL = ThreadPoolExecutor(max_workers=6)
+def _parse_github_slug(spec):
+    m = _GITHUB_REPO_URL_RE.fullmatch(spec)
+    if m:
+        return m.group(1)
+    if _REPO_SLUG_RE.fullmatch(spec):
+        return spec
+    return ""
 
 
-def _ensure_repo_meta():
-    with _meta_lock:
-        if "repo" not in _meta_cache:
-            rc, out, _ = run(["gh", "repo", "view", "--json", "nameWithOwner,url"], ROOT, 30)
-            if rc == 0:
-                try:
-                    data = json.loads(out)
-                    _meta_cache["repo"] = data.get("nameWithOwner", "")
-                    _meta_cache["repoUrl"] = data.get("url", "")
-                except ValueError:
-                    pass
-        return _meta_cache.get("repo", ""), _meta_cache.get("repoUrl", "")
-
-
-def get_meta():
-    repo, repo_url = _ensure_repo_meta()
-    rc, out, _ = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], ROOT, 10)
+def _resolve_repo_entry(spec):
+    """Turn a local git repo path, owner/repo slug, or GitHub URL into a repo config dict."""
+    # First check if it's a GitHub URL or owner/repo slug (unless a local directory with that exact path exists).
+    expanded = Path(spec).expanduser()
+    slug_hint = _parse_github_slug(spec)
+    if slug_hint and not expanded.is_dir():
+        owner, name = slug_hint.split("/", 1)
+        canonical = "%s/%s" % (owner, name)
+        return {
+            "repo": canonical,
+            "name": name,
+            "repoUrl": "https://github.com/" + canonical,
+            "root": None,
+            "branch": "",
+        }
+    if not expanded.is_dir():
+        sys.exit("Invalid repository entry (%s): expected a local git directory, owner/repo, or https://github.com/owner/repo." % spec)
+    rc, out, _ = run(["git", "rev-parse", "--show-toplevel"], expanded, 10)
+    if rc != 0 or not out.strip():
+        sys.exit("Not inside a git repository (%s). Start it from the repo or set PR_DASHBOARD_REPO / PR_DASHBOARD_REPOS." % spec)
+    root = Path(out.strip())
+    rc_b, out_b, _ = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], root, 10)
+    branch = out_b.strip() if rc_b == 0 else ""
+    repo_slug, repo_url = "", ""
+    rc_g, out_g, _ = run(["gh", "repo", "view", "--json", "nameWithOwner,url"], root, 30)
+    if rc_g == 0:
+        try:
+            data = json.loads(out_g)
+            repo_slug = data.get("nameWithOwner", "")
+            repo_url = data.get("url", "")
+        except ValueError:
+            pass
+    name = repo_slug.split("/", 1)[1] if "/" in repo_slug else root.name
     return {
-        "repo": repo,
+        "repo": repo_slug,
+        "name": name,
         "repoUrl": repo_url,
-        "author": AUTHOR,
-        "branch": out.strip() if rc == 0 else "",
-        "root": str(ROOT),
+        "root": root,
+        "branch": branch,
     }
 
 
-def owner_repo():
-    slug, _ = _ensure_repo_meta()
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug or ""):
+def load_repos():
+    """Configured repositories: PR_DASHBOARD_REPOS (comma-separated), else PR_DASHBOARD_REPO, else cwd."""
+    multi_raw = (os.environ.get("PR_DASHBOARD_REPOS") or "").strip()
+    if multi_raw:
+        specs = _split_repo_specs(multi_raw)
+    else:
+        single_raw = (os.environ.get("PR_DASHBOARD_REPO") or "").strip()
+        specs = [single_raw] if single_raw else [str(Path.cwd())]
+    entries = []
+    seen = set()
+    for spec in specs:
+        entry = _resolve_repo_entry(spec)
+        dedupe_key = (entry["repo"] or str(entry["root"])).lower()
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        entries.append(entry)
+    if not entries:
+        sys.exit("No repositories configured.")
+    return entries
+
+
+REPOS = load_repos()
+DEFAULT_REPO = REPOS[0]
+ROOT = DEFAULT_REPO["root"] or SCRIPT_DIR
+
+
+_meta_lock = threading.Lock()
+_DETAIL_POOL = ThreadPoolExecutor(max_workers=8)
+
+
+def _repo_key(entry):
+    return (entry.get("repo") or "").lower()
+
+
+def _ensure_repo_meta(entry=None):
+    entry = entry or DEFAULT_REPO
+    with _meta_lock:
+        if not entry.get("repo") and entry.get("root"):
+            rc, out, _ = run(["gh", "repo", "view", "--json", "nameWithOwner,url"], entry["root"], 30)
+            if rc == 0:
+                try:
+                    data = json.loads(out)
+                    slug = data.get("nameWithOwner", "")
+                    if slug:
+                        entry["repo"] = slug
+                        entry["name"] = slug.split("/", 1)[1] if "/" in slug else entry["name"]
+                        entry["repoUrl"] = data.get("url", "")
+                except ValueError:
+                    pass
+        return entry.get("repo", ""), entry.get("repoUrl", "")
+
+
+def _repo_cwd(entry):
+    return entry["root"] if entry and entry.get("root") else SCRIPT_DIR
+
+
+def _public_repo_entry(entry):
+    slug, repo_url = _ensure_repo_meta(entry)
+    branch = entry.get("branch", "")
+    if entry.get("root"):
+        rc, out, _ = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], entry["root"], 10)
+        if rc == 0:
+            branch = out.strip()
+            entry["branch"] = branch
+    return {
+        "repo": slug,
+        "name": entry.get("name") or (slug.split("/", 1)[1] if "/" in slug else slug),
+        "repoUrl": repo_url,
+        "branch": branch,
+        "root": str(entry["root"]) if entry.get("root") else "",
+    }
+
+
+def resolve_repo_param(raw):
+    """Resolve ?repo=... query param against the configured allowlist.
+
+    Returns (entry, is_all). Raises ValueError for unknown repos.
+    """
+    val = (raw or "").strip()
+    if not val:
+        return DEFAULT_REPO, False
+    if val.lower() == "all":
+        return None, True
+    low = val.lower()
+    for entry in REPOS:
+        _ensure_repo_meta(entry)
+        slug_low = _repo_key(entry)
+        name_low = (entry.get("name") or "").lower()
+        if low == slug_low or (name_low and low == name_low):
+            return entry, False
+    raise ValueError("Unknown repository: %s" % val)
+
+
+def get_meta(entry=None):
+    repos_info = [_public_repo_entry(r) for r in REPOS]
+    target = entry or DEFAULT_REPO
+    info = next((r for r in repos_info if r["repo"] == target.get("repo") and r["root"] == (str(target["root"]) if target.get("root") else "")), repos_info[0])
+    return {
+        "repo": info["repo"],
+        "repoUrl": info["repoUrl"],
+        "author": AUTHOR,
+        "branch": info["branch"],
+        "root": info["root"],
+        "repos": repos_info,
+    }
+
+
+def owner_repo(entry=None):
+    slug, _ = _ensure_repo_meta(entry or DEFAULT_REPO)
+    if not _REPO_SLUG_RE.fullmatch(slug or ""):
         raise RuntimeError("Cannot resolve owner/repo from `gh repo view`")
     return slug.split("/", 1)
 
 
-def gql(query, variables, timeout=90):
+def gql(query, variables, timeout=90, entry=None):
     """Run a fixed GraphQL query via `gh api graphql`. Returns (data, error)."""
     args = ["gh", "api", "graphql", "-f", "query=" + query]
     for key, value in variables.items():
@@ -228,7 +353,7 @@ def gql(query, variables, timeout=90):
             args += ["-F", "%s=%d" % (key, value)]
         else:
             args += ["-f", "%s=%s" % (key, value)]
-    rc, out, err = run(args, ROOT, timeout)
+    rc, out, err = run(args, _repo_cwd(entry or DEFAULT_REPO), timeout)
     if rc != 0:
         return None, (err or out).strip() or "gh api graphql failed"
     try:
@@ -320,41 +445,80 @@ def slim_labels(labels):
     ]
 
 
-def list_prs(state, limit, lite=False):
+def list_prs(state, limit, lite=False, entry=None):
     """`gh pr list` with CI rollup; falls back to a lighter query if GitHub rejects the heavy one.
 
     lite=True skips the CI rollup (used for the wide fetch behind the search box)."""
+    entry = entry or DEFAULT_REPO
+    slug, _ = _ensure_repo_meta(entry)
+    cwd = _repo_cwd(entry)
     # Most recently updated first (gh's default order is by creation time).
     base = ["gh", "pr", "list", "--state", state, "--limit", str(limit), "--search", "sort:updated-desc"]
+    if slug and _REPO_SLUG_RE.fullmatch(slug):
+        base += ["--repo", slug]
     if AUTHOR:
         base.append("--author=" + AUTHOR)  # `--author=` form so a value can never be read as another flag
     base.append("--json")
     ci_ok, ci_error = True, None
     if lite:
         ci_ok = False
-        rc, out, err = run(base + [LIST_FIELDS_POOL], ROOT, 90)
+        rc, out, err = run(base + [LIST_FIELDS_POOL], cwd, 90)
         if rc != 0:
-            rc, out, err = run(base + [LIST_FIELDS_POOL], ROOT, 90)  # GitHub 502s are usually transient
+            rc, out, err = run(base + [LIST_FIELDS_POOL], cwd, 90)  # GitHub 502s are usually transient
         if rc != 0:
             return None, (err or out).strip() or "gh pr list failed", False, None
     else:
-        rc, out, err = run(base + [LIST_FIELDS], ROOT, 120)
+        rc, out, err = run(base + [LIST_FIELDS], cwd, 120)
     if rc != 0:
         ci_ok, ci_error = False, (err or out).strip()
-        rc, out, err = run(base + [LIST_FIELDS_LITE], ROOT, 90)
+        rc, out, err = run(base + [LIST_FIELDS_LITE], cwd, 90)
         if rc != 0:
             return None, (err or out).strip() or "gh pr list failed", False, ci_error
     try:
         prs = json.loads(out)
     except ValueError:
         return None, "Invalid JSON from gh", False, ci_error
+    repo_name = entry.get("name") or (slug.split("/", 1)[1] if "/" in slug else slug)
     for pr in prs:
         pr["ci"] = ci_summary(pr.pop("statusCheckRollup", None)) if ci_ok else None
         pr["author"] = login_of(pr.get("author"))
         pr["labels"] = slim_labels(pr.get("labels"))
         pr["assignees"] = [login_of(a) for a in pr.get("assignees") or []]
         pr["reviewRequests"] = [login_of(r) for r in pr.get("reviewRequests") or []]
+        pr["repo"] = slug
+        pr["repoName"] = repo_name
     return prs, None, ci_ok, ci_error
+
+
+def list_prs_all(state, limit, lite=False):
+    """Fetch PRs across all configured repositories in parallel and merge by updatedAt desc."""
+    if len(REPOS) == 1:
+        prs, err, ci_ok, ci_err = list_prs(state, limit, lite, REPOS[0])
+        return prs, err, ci_ok, ci_err, {}
+    futures = [(entry, _DETAIL_POOL.submit(list_prs, state, limit, lite, entry)) for entry in REPOS]
+    combined = []
+    repo_errors = {}
+    any_ok = False
+    any_ci_ok = False
+    ci_errors = []
+    for entry, fut in futures:
+        slug, _ = _ensure_repo_meta(entry)
+        label = slug or entry.get("name") or str(entry.get("root") or "repo")
+        prs, err, ci_ok, ci_err = fut.result()
+        if err:
+            repo_errors[label] = err
+            continue
+        any_ok = True
+        if ci_ok:
+            any_ci_ok = True
+        elif ci_err:
+            ci_errors.append("%s: %s" % (label, ci_err))
+        combined.extend(prs or [])
+    if not any_ok:
+        first_err = "; ".join("%s: %s" % (k, v) for k, v in repo_errors.items()) or "gh pr list failed"
+        return None, first_err, False, None, repo_errors
+    combined.sort(key=lambda p: p.get("updatedAt") or "", reverse=True)
+    return combined[:limit], None, any_ci_ok, ("; ".join(ci_errors) if ci_errors else None), repo_errors
 
 
 _avatar_cache = {}
@@ -376,9 +540,10 @@ def _remember_avatar(avatars, actor):
             _avatar_cache[login] = url
 
 
-def fetch_threads(number):
-    owner, repo = owner_repo()
-    data, error = gql(THREADS_QUERY, {"owner": owner, "repo": repo, "n": number})
+def fetch_threads(number, entry=None):
+    entry = entry or DEFAULT_REPO
+    owner, repo = owner_repo(entry)
+    data, error = gql(THREADS_QUERY, {"owner": owner, "repo": repo, "n": number}, entry=entry)
     if error:
         return [], 0, error, {}
     pr = (data.get("repository") or {}).get("pullRequest") or {}
@@ -423,13 +588,14 @@ def _who(node):
     return node.get("login") or node.get("name") or ""
 
 
-def fetch_timeline(number):
+def fetch_timeline(number, entry=None):
     """Return (events, error). Events are flat dicts; commits become type 'commit'."""
-    owner, repo = owner_repo()
+    entry = entry or DEFAULT_REPO
+    owner, repo = owner_repo(entry)
     events = []
     after = None
     for _ in range(5):  # up to 500 events
-        data, error = gql(TIMELINE_QUERY, {"owner": owner, "repo": repo, "n": number, "after": after})
+        data, error = gql(TIMELINE_QUERY, {"owner": owner, "repo": repo, "n": number, "after": after}, entry=entry)
         if error:
             return events, error
         block = ((data.get("repository") or {}).get("pullRequest") or {}).get("timelineItems") or {}
@@ -473,11 +639,16 @@ def fetch_timeline(number):
     return events, None
 
 
-def fetch_pr_detail(number):
+def fetch_pr_detail(number, entry=None):
     """Combine `gh pr view` (body, status, CI, reviews, conversation) with review threads."""
-    view_future = _DETAIL_POOL.submit(run, ["gh", "pr", "view", str(number), "--json", VIEW_FIELDS], ROOT, 60)
-    threads_future = _DETAIL_POOL.submit(fetch_threads, number)
-    timeline_future = _DETAIL_POOL.submit(fetch_timeline, number)
+    entry = entry or DEFAULT_REPO
+    slug, _ = _ensure_repo_meta(entry)
+    view_cmd = ["gh", "pr", "view", str(number), "--json", VIEW_FIELDS]
+    if slug and _REPO_SLUG_RE.fullmatch(slug):
+        view_cmd += ["--repo", slug]
+    view_future = _DETAIL_POOL.submit(run, view_cmd, _repo_cwd(entry), 60)
+    threads_future = _DETAIL_POOL.submit(fetch_threads, number, entry)
+    timeline_future = _DETAIL_POOL.submit(fetch_timeline, number, entry)
     rc, out, err = view_future.result()
     threads, threads_total, threads_error, avatars = threads_future.result()
     events, events_error = timeline_future.result()
@@ -523,6 +694,8 @@ def fetch_pr_detail(number):
         for c in pr.get("comments") or []
     ]
     detail["checks"] = normalize_checks(pr.get("statusCheckRollup"))
+    detail["repo"] = slug
+    detail["repoName"] = entry.get("name") or (slug.split("/", 1)[1] if "/" in slug else slug)
     detail["threads"] = threads
     detail["threadsTotal"] = threads_total
     detail["threadsError"] = threads_error
@@ -598,7 +771,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             return self._send(200, INDEX_HTML_BYTES, "text/html; charset=utf-8")
         if url.path == "/api/meta":
-            return self._json(200, get_meta())
+            raw_repo = query.get("repo", [""])[0]
+            try:
+                entry, is_all = resolve_repo_param(raw_repo)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, get_meta(None if is_all else entry))
         if url.path == "/api/prs":
             return self._api_prs(query)
         if url.path == "/api/pr":
@@ -614,19 +792,44 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             limit = 20
         lite = query.get("lite", [""])[0] == "1"
-        prs, error, ci_ok, ci_error = list_prs(state, limit, lite)
+        try:
+            entry, is_all = resolve_repo_param(query.get("repo", [""])[0])
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        if is_all:
+            prs, error, ci_ok, ci_error, repo_errors = list_prs_all(state, limit, lite)
+            repo_label = "all"
+        else:
+            prs, error, ci_ok, ci_error = list_prs(state, limit, lite, entry)
+            repo_errors = {}
+            repo_label = _ensure_repo_meta(entry)[0]
         if error:
             return self._json(502, {"error": error})
         with _avatar_lock:
             avatars_snapshot = dict(_avatar_cache)
-        return self._json(200, {"prs": prs, "state": state, "limit": limit, "ciAvailable": ci_ok, "ciError": ci_error, "avatars": avatars_snapshot})
+        return self._json(200, {
+            "prs": prs,
+            "state": state,
+            "limit": limit,
+            "repo": repo_label,
+            "ciAvailable": ci_ok,
+            "ciError": ci_error,
+            "repoErrors": repo_errors,
+            "avatars": avatars_snapshot,
+        })
 
     def _api_pr(self, query):
         number = parse_number(query.get("number", [""])[0])
         if number is None:
             return self._json(400, {"error": "Invalid PR number"})
         try:
-            pr, error = fetch_pr_detail(number)
+            entry, is_all = resolve_repo_param(query.get("repo", [""])[0])
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        if is_all:
+            return self._json(400, {"error": "Specific repo required for /api/pr"})
+        try:
+            pr, error = fetch_pr_detail(number, entry)
         except RuntimeError as exc:
             return self._json(502, {"error": str(exc)})
         if error:
@@ -2583,7 +2786,10 @@ INDEX_HTML_BYTES = INDEX_HTML.encode("utf-8")
 
 
 def main():
-    print("[pr-dashboard] repo root: %s" % ROOT)
+    for entry in REPOS:
+        slug, _ = _ensure_repo_meta(entry)
+        loc = str(entry["root"]) if entry.get("root") else "(remote)"
+        print("[pr-dashboard] repo: %s %s" % (slug or entry["name"], loc))
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as exc:

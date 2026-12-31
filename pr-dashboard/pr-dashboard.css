@@ -154,6 +154,59 @@
 
 #prd-state { flex: none; }
 
+/* ── Repo filter pills (shown when multiple repos are configured) ───────── */
+#pr-dashboard-container .prd-repos {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 5px;
+  align-items: center;
+  padding: 5px 10px;
+  background: var(--prd-panel);
+  border-bottom: 1px solid var(--prd-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+#pr-dashboard-container .prd-repos::-webkit-scrollbar { display: none; }
+#pr-dashboard-container .prd-repos[hidden] { display: none; }
+
+#pr-dashboard-container .prd-repo-pill {
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--prd-border);
+  background: var(--prd-bg);
+  color: var(--prd-muted);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#pr-dashboard-container .prd-repo-pill:hover {
+  background: var(--prd-panel2);
+  color: var(--prd-text);
+}
+#pr-dashboard-container .prd-repo-pill.active {
+  background: var(--prd-bchip-bg);
+  border-color: var(--prd-accent);
+  color: var(--prd-accent);
+  font-weight: 600;
+}
+
+#pr-dashboard-container .prd-repo-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--prd-panel2);
+  border: 1px solid var(--prd-border);
+  color: var(--prd-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
 #pr-dashboard-container button { cursor: pointer; }
 #pr-dashboard-container button:hover { background: var(--prd-panel2); }
 #pr-dashboard-container button:disabled { opacity: 0.5; cursor: default; }
@@ -172,7 +225,8 @@
 }
 
 #prd-detail {
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   min-width: 0;
   scroll-padding-top: var(--prd-tabs-h);
 }
@@ -329,32 +383,15 @@
   box-sizing: border-box;
 }
 
-#pr-dashboard-container .prd-loading-cat {
-  width: 42px;
-  height: 24px;
-  background-color: var(--prd-muted);
-  mask-image: url("classic-cat-sprite.png");
-  mask-size: 210px 24px;
-  mask-repeat: no-repeat;
-  mask-position: 0 0;
-  animation: prd-cat-run 0.35s steps(5) infinite;
-}
-
-@keyframes prd-cat-run {
-  from { mask-position: 0 0; }
-  to { mask-position: -210px 0; }
+#pr-dashboard-container .prd-loading-spinner {
+  color: var(--prd-muted);
+  stroke-width: 2;
+  animation: prd-spin 0.8s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #pr-dashboard-container .prd-loading-cat {
+  #pr-dashboard-container .prd-loading-spinner {
     animation-duration: 2.5s;
-  }
-}
-
-@media (forced-colors: active) {
-  #pr-dashboard-container .prd-loading-cat {
-    forced-color-adjust: none;
-    background-color: CanvasText;
   }
 }
 
@@ -484,7 +521,7 @@
 #pr-dashboard-container .prd-dtop .prd-meta {
   font-size: 10.5px;
   margin-top: 4px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
@@ -524,16 +561,18 @@
 #pr-dashboard-container .prd-mline {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 4px;
   color: var(--prd-muted);
+  width: 100%;
   min-width: 0;
-  white-space: nowrap;
 }
 #pr-dashboard-container .prd-mline > b,
-#pr-dashboard-container .prd-mline .prd-bchip {
+#pr-dashboard-container .prd-mline .prd-bchip,
+#pr-dashboard-container .prd-mline .prd-repo-tag {
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -627,12 +666,13 @@
 /* ── Conversation layout ────────────────────────────────────────────────── */
 #pr-dashboard-container .prd-convwrap { container-type: inline-size; }
 #pr-dashboard-container .prd-conv {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   padding: 12px;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "labels" "desc" "tl";
-  align-items: start;
+}
+#pr-dashboard-container .prd-conv > * {
+  flex-shrink: 0;
 }
 
 #pr-dashboard-container .prd-cfchip {
@@ -640,7 +680,6 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 4px;
   padding: 0 7px;
   border-radius: 999px;
   border: 1px solid var(--prd-cf-border);
@@ -908,7 +947,7 @@
 #pr-dashboard-container .prd-side .prd-sec { padding: 10px 0; border-bottom: 1px solid var(--prd-border); }
 #pr-dashboard-container .prd-side .prd-sec:first-child { padding-top: 0; }
 #pr-dashboard-container .prd-checksbox {
-  margin-top: 4px;
+  min-width: 0;
   border: 1px solid var(--prd-cardb);
   border-radius: 4px;
   background: var(--prd-bg);
@@ -945,31 +984,17 @@
 }
 #pr-dashboard-container details.prd-chkdet[open] > summary.prd-chksum::before { content: "\25BE"; }
 #pr-dashboard-container details.prd-chkdet > summary.prd-chksum .prd-chkcnt { margin-left: auto; flex: none; }
-#pr-dashboard-container .prd-chkcat {
+#pr-dashboard-container .prd-chkpending {
   display: inline-block;
   flex: none;
-  width: 21px;
-  height: 12px;
-  background-color: var(--prd-text);
-  mask-image: url("classic-cat-sprite.png");
-  mask-size: 105px 12px;
-  mask-repeat: no-repeat;
-  mask-position: 0 0;
-  animation: prd-chkcat-run 0.5s steps(5) infinite;
-}
-@keyframes prd-chkcat-run {
-  from { mask-position: 0 0; }
-  to { mask-position: -105px 0; }
+  width: 14px;
+  height: 14px;
+  color: var(--prd-yellow);
+  animation: prd-spin 1s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  #pr-dashboard-container .prd-chkcat {
-    animation-duration: 2.5s;
-  }
-}
-@media (forced-colors: active) {
-  #pr-dashboard-container .prd-chkcat {
-    forced-color-adjust: none;
-    background-color: CanvasText;
+  #pr-dashboard-container .prd-chkpending {
+    animation-duration: 3s;
   }
 }
 #pr-dashboard-container .prd-chklist { padding: 6px 10px; }
@@ -983,6 +1008,7 @@
   padding: 4px 0;
   font-size: 10.5px;
 }
+#pr-dashboard-container .prd-sidechk > .prd-dot { margin: 0 2.5px; }
 #pr-dashboard-container .prd-sidechk .prd-nm { flex: 1; min-width: 0; word-break: break-word; }
 #pr-dashboard-container .prd-sidechk .prd-wf { color: var(--prd-muted); }
 #pr-dashboard-container .prd-sidechk .prd-dur { color: var(--prd-muted); white-space: nowrap; }

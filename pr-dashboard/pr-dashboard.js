@@ -27,10 +27,12 @@
     prs: [],
     ciAvailable: true,
     selected: null,
+    selectedRepo: '',
     detail: null,
     tab: 'conv',
     limit: PAGE,
-    meta: { repo: '', branch: '', author: '' },
+    repo: 'all',
+    meta: { repo: '', branch: '', author: '', repos: [] },
     listReq: 0,
     detailReq: 0,
     listScroll: 0,
@@ -40,9 +42,40 @@
     lastSelectedSig: '',
     pool: null,
     poolState: '',
+    poolRepo: '',
     poolLoading: false,
     poolReq: 0,
   };
+
+  function repoList() {
+    return Array.isArray(S.meta.repos) ? S.meta.repos : [];
+  }
+
+  function hasMultiRepos() {
+    return repoList().length > 1;
+  }
+
+  function prRepo(pr) {
+    return (pr && pr.repo) || S.meta.repo || '';
+  }
+
+  function shortRepoName(slug) {
+    const s = String(slug || '');
+    const idx = s.indexOf('/');
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
+  function prKey(repo, num) {
+    return String(repo || '') + '#' + String(num);
+  }
+
+  function activeRepoParam() {
+    if (!hasMultiRepos()) {
+      const only = repoList()[0];
+      return (only && only.repo) || S.meta.repo || '';
+    }
+    return S.repo || 'all';
+  }
 
   function $(sel) {
     return root ? root.querySelector(sel) : null;
@@ -188,6 +221,7 @@
     flag: [['path', { d: 'M5 22V14M5 14V4M5 14L7.47067 13.5059C9.1212 13.1758 10.8321 13.3328 12.3949 13.958C14.0885 14.6354 15.9524 14.7619 17.722 14.3195L17.9364 14.2659C18.5615 14.1096 19 13.548 19 12.9037V5.53669C19 4.75613 18.2665 4.18339 17.5092 4.3727C15.878 4.78051 14.1597 4.66389 12.5986 4.03943L12.3949 3.95797C10.8321 3.33284 9.1212 3.17576 7.47067 3.50587L5 4M5 4V2' }]],
     warn: [['path', { d: 'M11.6363 21H12.3637C17.7864 21 20.4978 21 21.5937 19.428C22.6897 17.856 21.4771 15.7061 19.0519 11.4063L18.6883 10.7615C15.7699 5.58716 14.3107 3 12 3C9.68925 3 8.23007 5.58716 5.31171 10.7615L4.94805 11.4063C2.52291 15.7061 1.31034 17.856 2.40626 19.428C3.50217 21 6.21356 21 11.6363 21Z' }], ['path', { d: 'M12 8V13' }], ['path', { d: 'M12 16H12.0001' }]],
     branch: [['path', { d: 'M9 4.5C9 5.88071 7.88071 7 6.5 7C5.11929 7 4 5.88071 4 4.5C4 3.11929 5.11929 2 6.5 2C7.88071 2 9 3.11929 9 4.5Z' }], ['path', { d: 'M20.1816 7.5C20.1816 8.88071 19.0624 10 17.6816 10C16.3009 10 15.1816 8.88071 15.1816 7.5C15.1816 6.11929 16.3009 5 17.6816 5C19.0624 5 20.1816 6.11929 20.1816 7.5Z' }], ['path', { d: 'M9 19.5C9 20.8807 7.88071 22 6.5 22C5.11929 22 4 20.8807 4 19.5C4 18.1193 5.11929 17 6.5 17C7.88071 17 9 18.1193 9 19.5Z' }], ['path', { d: 'M6.5 17L6.5 7' }], ['path', { d: 'M17.6821 10C17.6821 12.3383 15.4514 13.5914 12.0878 13.5914C8.72419 13.5914 6.5 14.6747 6.5 17' }]],
+    spinner: [['circle', { cx: 12, cy: 12, r: 9, opacity: '0.25' }], ['path', { d: 'M12 3a9 9 0 0 1 9 9' }]],
   };
 
   function icon(name, size) {
@@ -295,7 +329,9 @@
   function cleanHtml(s) {
     return (s || '')
       .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/<picture[\s\S]*?<\/picture>/gi, '')
+      .replace(/<picture\b[\s\S]*?<\/picture>/gi, '\x00PIC\x00')
+      .replace(/(?:<a\b[^>]*>[ \t]*)?(?:\x00PIC\x00|<img\b[^>]*\/?>)(?:[ \t]*<\/a>)?(?:&(?:ensp|emsp|nbsp|thinsp|#160|#8194|#8195|#8201);)*/gi, '')
+      .replace(/\x00PIC\x00/g, '')
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<li(\s[^>]*)?>/gi, '\n- ')
       .replace(STRIP_TAGS_RE, '')
@@ -303,22 +339,172 @@
   }
   function cleanBody(s) { return cleanHtml(s).trim(); }
 
-  const INLINE_SRC = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*\n][\s\S]*?)\*\*|~~([^~\n]+?)~~|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>\]]*[^\s<>\].,;:!?)"'])|(?<![\w*])\*([^\s*][^*\n]*?)\*(?![\w*])/.source;
+  const EMOJI_SHORTCODES = {
+    recycle: '♻️',
+    white_check_mark: '✅',
+    heavy_check_mark: '✔️',
+    x: '❌',
+    warning: '⚠️',
+    fire: '🔥',
+    rocket: '🚀',
+    sparkles: '✨',
+    memo: '📝',
+    bulb: '💡',
+    bug: '🐛',
+    wrench: '🔧',
+    hammer: '🔨',
+    gear: '⚙️',
+    stopwatch: '⏱️',
+    hourglass: '⌛',
+    hourglass_flowing_sand: '⏳',
+    zzz: '💤',
+    mag: '🔍',
+    lock: '🔒',
+    unlock: '🔓',
+    shield: '🛡️',
+    link: '🔗',
+    package: '📦',
+    tada: '🎉',
+    thumbsup: '👍',
+    '+1': '👍',
+    thumbsdown: '👎',
+    '-1': '👎',
+    eyes: '👀',
+    construction: '🚧',
+    heavy_exclamation_mark: '❗',
+    exclamation: '❗',
+    question: '❓',
+    information_source: 'ℹ️',
+    pushpin: '📌',
+    label: '🏷️',
+    bookmark: '🔖',
+    chart_with_upwards_trend: '📈',
+    chart_with_downwards_trend: '📉',
+    bar_chart: '📊',
+    test_tube: '🧪',
+    green_circle: '🟢',
+    red_circle: '🔴',
+    yellow_circle: '🟡',
+    blue_circle: '🔵',
+    white_circle: '⚪',
+    arrow_right: '➡️',
+    arrow_up: '⬆️',
+    arrow_down: '⬇️',
+    robot: '🤖',
+    star: '⭐',
+    zap: '⚡',
+    wastebasket: '🗑️',
+    checkered_flag: '🏁',
+    repeat: '🔁',
+    arrows_counterclockwise: '🔄',
+  };
+  const HTML_ENTITIES = {
+    nbsp: '\u00a0',
+    ensp: '\u2002',
+    emsp: '\u2003',
+    thinsp: '\u2009',
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    ndash: '\u2013',
+    mdash: '\u2014',
+    hellip: '\u2026',
+    middot: '\u00b7',
+    bull: '\u2022',
+    rarr: '\u2192',
+    larr: '\u2190',
+    harr: '\u2194',
+    times: '\u00d7',
+    divide: '\u00f7',
+    plusmn: '\u00b1',
+    ne: '\u2260',
+    le: '\u2264',
+    ge: '\u2265',
+    copy: '\u00a9',
+    reg: '\u00ae',
+    trade: '\u2122',
+    deg: '\u00b0',
+    lsquo: '\u2018',
+    rsquo: '\u2019',
+    ldquo: '\u201c',
+    rdquo: '\u201d',
+  };
+  const RE_ENTITY = /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,15}));/gi;
+  const RE_EMOJI = /:([a-z0-9_+-]+):/gi;
+  const RE_REF_DEF = /^\s{0,3}\[([^\]\n]+)\]:[ \t]*(?:<([^>\n]+)>|((?:https?:|data:|mailto:|ftp:|\/|#|\.\.?\/)\S*))(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/i;
+
+  let activeRefs = null;
+
+  function decodeEntities(text) {
+    return text.replace(RE_ENTITY, (full, dec, hex, named) => {
+      if (named) {
+        const key = named.toLowerCase();
+        return Object.prototype.hasOwnProperty.call(HTML_ENTITIES, key) ? HTML_ENTITIES[key] : full;
+      }
+      const cp = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+      if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return full;
+      try { return String.fromCodePoint(cp); } catch (_) { return full; }
+    });
+  }
+
+  function replaceShortcodes(text) {
+    return decodeEntities(text).replace(RE_EMOJI, (full, name) => {
+      const key = name.toLowerCase();
+      return Object.prototype.hasOwnProperty.call(EMOJI_SHORTCODES, key) ? EMOJI_SHORTCODES[key] : full;
+    });
+  }
+
+  function stripLinkRefs(lines) {
+    const refs = Object.create(null);
+    const out = [];
+    let fenceChar = '';
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const fm = RE_FENCE.exec(line);
+      if (fm) {
+        if (!fenceChar) fenceChar = fm[1][0];
+        else if (fm[1][0] === fenceChar && !fm[2]) fenceChar = '';
+        out.push(line);
+        continue;
+      }
+      if (!fenceChar) {
+        const rm = RE_REF_DEF.exec(line);
+        if (rm) {
+          const label = rm[1].trim().toLowerCase();
+          const url = (rm[2] || rm[3] || '').trim();
+          if (label && /^https?:\/\//i.test(url) && !refs[label]) refs[label] = url;
+          continue;
+        }
+      }
+      out.push(line);
+    }
+    return { lines: out, refs };
+  }
+
+  const INLINE_SRC = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*\n][\s\S]*?)\*\*|~~([^~\n]+?)~~|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]\n]+)\]\[([^\]\n]*)\]|(https?:\/\/[^\s<>\]]*[^\s<>\].,;:!?)"'])|(?<![\w*])\*([^\s*][^*\n]*?)\*(?![\w*])/.source;
 
   function inlineMd(parent, text) {
     const re = new RegExp(INLINE_SRC, 'g');
     let last = 0, m;
     while ((m = re.exec(text)) !== null) {
-      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m.index > last) parent.appendChild(document.createTextNode(replaceShortcodes(text.slice(last, m.index))));
       if (m[1]) parent.appendChild(el('code', '', m[2]));
       else if (m[3] !== undefined) { const s = el('strong'); inlineMd(s, m[3]); parent.appendChild(s); }
       else if (m[4] !== undefined) { const s = el('del'); inlineMd(s, m[4]); parent.appendChild(s); }
       else if (m[5] !== undefined) { const a = extLink('', m[6], ''); inlineMd(a, m[5]); parent.appendChild(a); }
-      else if (m[7] !== undefined) parent.appendChild(extLink(m[7], m[7], ''));
-      else if (m[8] !== undefined) { const s = el('em'); inlineMd(s, m[8]); parent.appendChild(s); }
+      else if (m[7] !== undefined) {
+        const refKey = (m[8] || m[7]).trim().toLowerCase();
+        const refUrl = activeRefs && activeRefs[refKey];
+        if (refUrl) { const a = extLink('', refUrl, ''); inlineMd(a, m[7]); parent.appendChild(a); }
+        else parent.appendChild(document.createTextNode(replaceShortcodes(m[0])));
+      }
+      else if (m[9] !== undefined) parent.appendChild(extLink(m[9], m[9], ''));
+      else if (m[10] !== undefined) { const s = el('em'); inlineMd(s, m[10]); parent.appendChild(s); }
       last = re.lastIndex;
     }
-    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    if (last < text.length) parent.appendChild(document.createTextNode(replaceShortcodes(text.slice(last))));
   }
 
   const RE_FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)\s*$/;
@@ -361,6 +547,7 @@
 
   function startsBlock(line, next) {
     return RE_FENCE.test(line) || RE_HEAD.test(line) || RE_HR.test(line) || RE_QUOTE.test(line) || RE_LI.test(line)
+      || RE_REF_DEF.test(line)
       || (line.includes('|') && next !== undefined && RE_TSEP.test(next) && next.includes('-'));
   }
 
@@ -447,13 +634,14 @@
       }
       if (line.includes('|') && i + 1 < lines.length && RE_TSEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
         const wrap = el('div', 'prd-tablewrap'), table = el('table');
+        const aligns = splitRow(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':')) ? 'center' : c.endsWith(':') ? 'right' : '');
         const head = el('tr');
-        splitRow(line).forEach((c) => { const th = el('th'); inlineMd(th, c); head.appendChild(th); });
+        splitRow(line).forEach((c, idx) => { const th = el('th'); if (aligns[idx]) th.style.textAlign = aligns[idx]; inlineMd(th, c); head.appendChild(th); });
         table.appendChild(head);
         i += 2;
         while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
           const tr = el('tr');
-          splitRow(lines[i]).forEach((c) => { const td = el('td'); inlineMd(td, c); tr.appendChild(td); });
+          splitRow(lines[i]).forEach((c, idx) => { const td = el('td'); if (aligns[idx]) td.style.textAlign = aligns[idx]; inlineMd(td, c); tr.appendChild(td); });
           table.appendChild(tr);
           i++;
         }
@@ -480,9 +668,33 @@
     return parts.map((p, idx) => (idx % 2 ? p : cleanHtml(p))).join('').trim();
   }
 
+  function mdSourceWithAnchors(src, extraRefs) {
+    const text = String(src || '').replace(/\r\n?/g, '\n');
+    const parts = text.split(/(^```[^\n]*\n[\s\S]*?\n```[ \t]*$)/m);
+    let seq = 0;
+    return parts.map((p, idx) => {
+      if (idx % 2) return p;
+      const withLinks = p.replace(/<a\b[^>]*\bhref=["'](https?:\/\/[^"'\s<>]+)["'][^>]*>([^<\r\n[\]]+)<\/a>/gi, (_, url, label) => {
+        const key = '__html_a_' + (++seq);
+        extraRefs[key] = decodeEntities(url);
+        return '[' + label + '][' + key + ']';
+      });
+      return cleanHtml(withLinks);
+    }).join('').trim();
+  }
+
   function renderMarkdown(src) {
     const box = el('div', 'prd-md');
-    mdBlocks(mdSource(src).split('\n'), box);
+    const htmlRefs = Object.create(null);
+    const parsed = stripLinkRefs(mdSourceWithAnchors(src, htmlRefs).split('\n'));
+    Object.assign(parsed.refs, htmlRefs);
+    const prevRefs = activeRefs;
+    activeRefs = parsed.refs;
+    try {
+      mdBlocks(parsed.lines, box);
+    } finally {
+      activeRefs = prevRefs;
+    }
     return box;
   }
 
@@ -579,11 +791,12 @@
   async function saveSessionState() {
     try {
       const stateVal = $('#prd-state') ? $('#prd-state').value : 'open';
-      await chrome.storage.local.set({ prDashboardState: stateVal });
+      await chrome.storage.local.set({ prDashboardState: stateVal, prDashboardRepo: S.repo || 'all' });
       if (chrome.storage.session) {
         await chrome.storage.session.set({
           prDashboardSession: {
             selected: S.selected,
+            repo: S.selectedRepo || '',
             tab: S.tab,
           },
         });
@@ -636,10 +849,17 @@
   }
 
   function searching() { return !!getFilters().q; }
-  function poolFresh() { return !!S.pool && S.poolState === ($('#prd-state') ? $('#prd-state').value : 'open'); }
+  function poolFresh() {
+    return !!S.pool
+      && S.poolState === ($('#prd-state') ? $('#prd-state').value : 'open')
+      && S.poolRepo === activeRepoParam();
+  }
   function sourcePRs() { return searching() && poolFresh() ? S.pool : S.prs; }
-  function findPR(n) {
-    return S.prs.find((p) => p.number === n) || (S.pool || []).find((p) => p.number === n) || S.extra[n];
+  function findPR(n, repo) {
+    const match = (p) => p.number === n && (!repo || prRepo(p).toLowerCase() === String(repo).toLowerCase());
+    return S.prs.find(match)
+      || (S.pool || []).find(match)
+      || (repo ? S.extra[prKey(repo, n)] : Object.values(S.extra).find(match));
   }
 
   function pseudoPr(d) {
@@ -647,19 +867,24 @@
       number: d.number, title: d.title, url: d.url, author: d.author, headRefName: d.headRefName,
       baseRefName: d.baseRefName, additions: d.additions, deletions: d.deletions, changedFiles: d.changedFiles,
       state: d.state, isDraft: d.isDraft, updatedAt: d.updatedAt, labels: d.labels || [],
+      repo: d.repo || '', repoName: d.repoName || shortRepoName(d.repo),
     };
   }
 
   async function loadPool() {
     const state = $('#prd-state').value;
+    const repoParam = activeRepoParam();
     const my = ++S.poolReq;
     S.poolLoading = true;
     renderList();
     try {
-      const data = await api('/api/prs?lite=1&state=' + encodeURIComponent(state) + '&limit=' + POOL_LIMIT);
+      let url = '/api/prs?lite=1&state=' + encodeURIComponent(state) + '&limit=' + POOL_LIMIT;
+      if (repoParam) url += '&repo=' + encodeURIComponent(repoParam);
+      const data = await api(url);
       if (my !== S.poolReq) return;
       S.pool = data.prs;
       S.poolState = state;
+      S.poolRepo = repoParam;
     } catch (e) {
       if (my !== S.poolReq) return;
       toast('Could not search all pull requests, showing only the loaded ones.\n' + e.message, 'err', 5000);
@@ -674,24 +899,36 @@
   }
 
   const MAX_EXTRA_PRS = 30;
-  function setExtraPR(n, pr) {
+  function setExtraPR(pr) {
+    const k = prKey(prRepo(pr), pr.number);
     const keys = Object.keys(S.extra);
-    if (!Object.prototype.hasOwnProperty.call(S.extra, n) && keys.length >= MAX_EXTRA_PRS) {
+    if (!Object.prototype.hasOwnProperty.call(S.extra, k) && keys.length >= MAX_EXTRA_PRS) {
       delete S.extra[keys[0]];
     }
-    S.extra[n] = pr;
+    S.extra[k] = pr;
   }
 
   async function lookupNumber() {
     const n = numberQuery();
-    if (!n || findPR(n) || numMiss.has(n)) return;
-    try {
-      setExtraPR(n, pseudoPr(await api('/api/pr?number=' + n)));
-    } catch (_) {
-      numMiss.add(n);
-      return;
-    }
-    if (numberQuery() === n) renderList();
+    if (!n) return;
+    const repoParam = activeRepoParam();
+    const targets = repoParam === 'all' && hasMultiRepos()
+      ? repoList().map((r) => r.repo).filter(Boolean)
+      : [repoParam || S.meta.repo || ''];
+    let added = false;
+    await Promise.all(targets.map(async (repoSlug) => {
+      const mk = prKey(repoSlug, n);
+      if (findPR(n, repoSlug) || numMiss.has(mk)) return;
+      try {
+        const qs = repoSlug ? ('&repo=' + encodeURIComponent(repoSlug)) : '';
+        const d = await api('/api/pr?number=' + n + qs);
+        setExtraPR(pseudoPr(d));
+        added = true;
+      } catch (_) {
+        numMiss.add(mk);
+      }
+    }));
+    if (added && numberQuery() === n) renderList();
   }
 
   function applySearch() {
@@ -709,6 +946,39 @@
     return stat;
   }
 
+  function renderRepoBar() {
+    const bar = $('#prd-repos');
+    if (!bar) return;
+    const repos = repoList();
+    bar.textContent = '';
+    if (repos.length <= 1) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    const items = [{ repo: 'all', name: 'All', title: 'All repositories (' + repos.length + ')' }]
+      .concat(repos.map((r) => ({ repo: r.repo, name: r.name || shortRepoName(r.repo), title: r.repo })));
+    items.forEach((it) => {
+      const btn = el('button', 'prd-repo-pill' + (activeRepoParam().toLowerCase() === it.repo.toLowerCase() ? ' active' : ''), it.name);
+      btn.type = 'button';
+      btn.title = it.title;
+      btn.dataset.repo = it.repo;
+      btn.setAttribute('aria-pressed', String(activeRepoParam().toLowerCase() === it.repo.toLowerCase()));
+      btn.addEventListener('click', () => {
+        if (S.repo === it.repo) return;
+        S.repo = it.repo;
+        S.limit = PAGE;
+        S.pool = null;
+        S.poolRepo = '';
+        revealList();
+        renderRepoBar();
+        saveSessionState();
+        loadPRs();
+      });
+      bar.appendChild(btn);
+    });
+  }
+
   function renderList() {
     const box = $('#prd-list');
     if (!box) return;
@@ -718,15 +988,26 @@
     const src = sourcePRs();
     const shown = src.filter((p) => matches(p, f));
     const stateVal = $('#prd-state').value;
-    const hit = numberQuery() && S.extra[numberQuery()];
-    if (hit && !shown.some((p) => p.number === hit.number) && (!S.meta.author || hit.author === S.meta.author)
-        && (stateVal === 'all' || String(hit.state).toLowerCase() === stateVal)) {
-      shown.unshift(hit);
+    const repoParam = activeRepoParam();
+    const nq = numberQuery();
+    if (nq) {
+      Object.values(S.extra).forEach((hit) => {
+        if (hit.number !== nq) return;
+        if (repoParam !== 'all' && prRepo(hit).toLowerCase() !== repoParam.toLowerCase()) return;
+        if (shown.some((p) => p.number === hit.number && prRepo(p) === prRepo(hit))) return;
+        if (S.meta.author && hit.author !== S.meta.author) return;
+        if (stateVal !== 'all' && String(hit.state).toLowerCase() !== stateVal) return;
+        shown.unshift(hit);
+      });
     }
 
     const head = el('div', 'prd-count');
     const wide = src !== S.prs;
-    const label = (S.meta.repo ? S.meta.repo + (S.meta.author ? ' · ' + S.meta.author : '') + '   ' : '')
+    const multi = hasMultiRepos();
+    const repoLabel = multi && repoParam === 'all'
+      ? ('All repos (' + repoList().length + ')')
+      : (repoParam || S.meta.repo || '');
+    const label = (repoLabel ? repoLabel + (S.meta.author ? ' · ' + S.meta.author : '') + '   ' : '')
       + shown.length + ' / ' + src.length + ' PRs'
       + (S.poolLoading ? '   searching all...' : wide && src.length >= POOL_LIMIT ? '   (latest ' + POOL_LIMIT + ')' : '');
     head.appendChild(el('span', '', label));
@@ -739,12 +1020,20 @@
 
     const frag = document.createDocumentFragment();
     shown.forEach((pr) => {
-      const item = el('div', 'prd-pr' + (S.selected === pr.number ? ' active' : ''));
+      const rp = prRepo(pr);
+      const isSelected = S.selected === pr.number && (!S.selectedRepo || S.selectedRepo.toLowerCase() === rp.toLowerCase());
+      const item = el('div', 'prd-pr' + (isSelected ? ' active' : ''));
       item.dataset.number = String(pr.number);
+      item.dataset.repo = rp;
       item.tabIndex = 0;
 
       const row1 = el('div', 'prd-row1');
       row1.appendChild(el('span', 'prd-num', '#' + pr.number));
+      if (multi && (pr.repoName || rp)) {
+        const tag = el('span', 'prd-repo-tag', pr.repoName || shortRepoName(rp));
+        tag.title = rp;
+        row1.appendChild(tag);
+      }
       row1.appendChild(stateIcon(pr));
       const ci = ciIcon(pr);
       if (ci) row1.appendChild(ci);
@@ -791,7 +1080,14 @@
   async function loadMeta() {
     try {
       const m = await api('/api/meta');
-      S.meta = m || { repo: '', branch: '', author: '' };
+      S.meta = m || { repo: '', branch: '', author: '', repos: [] };
+      const repos = repoList();
+      if (repos.length <= 1) {
+        S.repo = (repos[0] && repos[0].repo) || S.meta.repo || 'all';
+      } else if (S.repo !== 'all' && !repos.some((r) => r.repo.toLowerCase() === String(S.repo).toLowerCase())) {
+        S.repo = 'all';
+      }
+      renderRepoBar();
       if (S.prs.length) renderList();
     } catch (_) { /* handled by loadPRs */ }
   }
@@ -802,7 +1098,9 @@
     const loading = el('div', 'prd-loading');
     loading.setAttribute('role', 'status');
     loading.setAttribute('aria-label', label);
-    loading.appendChild(el('div', 'prd-loading-cat'));
+    const sp = icon('spinner', 22);
+    sp.setAttribute('class', 'prd-ico prd-loading-spinner');
+    loading.appendChild(sp);
     container.appendChild(loading);
   }
 
@@ -817,10 +1115,13 @@
     if (!silent) renderLoading(box, 'Loading pull requests');
     try {
       const stateVal = $('#prd-state').value;
-      const data = await api('/api/prs?state=' + encodeURIComponent(stateVal) + '&limit=' + S.limit);
+      const repoParam = activeRepoParam();
+      let url = '/api/prs?state=' + encodeURIComponent(stateVal) + '&limit=' + S.limit;
+      if (repoParam) url += '&repo=' + encodeURIComponent(repoParam);
+      const data = await api(url);
       if (my !== S.listReq) return false;
       const nextPrs = data.prs || [];
-      const sig = (arr) => arr.map((p) => `${p.number}:${p.updatedAt}:${p.state}:${p.isDraft}:${p.reviewDecision}:${p.ci?.state}`).join('|');
+      const sig = (arr) => arr.map((p) => `${prRepo(p)}#${p.number}:${p.updatedAt}:${p.state}:${p.isDraft}:${p.reviewDecision}:${p.ci?.state}`).join('|');
       const changed = !silent || S.ciAvailable !== data.ciAvailable || sig(S.prs) !== sig(nextPrs);
       S.prs = nextPrs;
       mergeAvatars(data.avatars);
@@ -828,7 +1129,10 @@
       S.ciAvailable = data.ciAvailable;
       S.lastLoad = Date.now();
       if (changed) applySearch();
-      if (!data.ciAvailable && !silent) {
+      if (data.repoErrors && Object.keys(data.repoErrors).length && !silent) {
+        const msg = Object.entries(data.repoErrors).map(([k, v]) => k + ': ' + v).join('\n');
+        toast('Some repositories failed to load:\n' + msg, 'err', 7000);
+      } else if (!data.ciAvailable && !silent) {
         toast('CI status is unavailable for this request (GitHub API error).\n' + (data.ciError || ''), 'err', 7000);
       }
       return true;
@@ -868,6 +1172,11 @@
     if (pill) { pill.textContent = ''; pill.appendChild(statePill(d)); }
     const n = d.commitCount;
     const line = el('span', 'prd-mline');
+    if (hasMultiRepos() && prRepo(d)) {
+      const rt = el('span', 'prd-repo-tag', d.repoName || shortRepoName(prRepo(d)));
+      rt.title = prRepo(d);
+      line.appendChild(rt);
+    }
     line.appendChild(el('b', '', pr.author));
     if (typeof n === 'number') {
       line.appendChild(document.createTextNode(' · ' + n + (n === 1 ? ' commit' : ' commits')));
@@ -907,6 +1216,7 @@
 
   function deselect() {
     S.selected = null;
+    S.selectedRepo = '';
     S.detail = null;
     S.detailReq++;
     if (mdObserver) mdObserver.disconnect();
@@ -961,7 +1271,7 @@
 
     row.appendChild(iconLink('github', 'Open on GitHub', pr.url, 'prd-btn prd-ib'));
 
-    const bt = iconButton('bottom', 'Scroll to bottom (CI checks)', 'prd-ib');
+    const bt = iconButton('bottom', 'Scroll to bottom', 'prd-ib');
     bt.addEventListener('click', () => box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }));
     row.appendChild(bt);
 
@@ -1352,23 +1662,63 @@
     return g;
   }
 
+  function pendingCheckIcon(label) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('class', 'prd-chkpending');
+    if (label) {
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', label);
+      const t = document.createElementNS(SVG_NS, 'title');
+      t.textContent = label;
+      svg.appendChild(t);
+    } else {
+      svg.setAttribute('aria-hidden', 'true');
+    }
+    const ring = document.createElementNS(SVG_NS, 'circle');
+    ring.setAttribute('cx', '8');
+    ring.setAttribute('cy', '8');
+    ring.setAttribute('r', '6.25');
+    ring.setAttribute('fill', 'none');
+    ring.setAttribute('stroke', 'currentColor');
+    ring.setAttribute('stroke-width', '1.5');
+    ring.setAttribute('stroke-opacity', '0.3');
+    svg.appendChild(ring);
+
+    const arc = document.createElementNS(SVG_NS, 'path');
+    arc.setAttribute('d', 'M14.25 8A6.25 6.25 0 0 1 8 14.25');
+    arc.setAttribute('fill', 'none');
+    arc.setAttribute('stroke', 'currentColor');
+    arc.setAttribute('stroke-width', '1.5');
+    arc.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(arc);
+
+    const center = document.createElementNS(SVG_NS, 'circle');
+    center.setAttribute('cx', '8');
+    center.setAttribute('cy', '8');
+    center.setAttribute('r', '3.2');
+    center.setAttribute('fill', 'currentColor');
+    svg.appendChild(center);
+    return svg;
+  }
+
   function checkRow(ck) {
     const color = { fail: 'red', pending: 'yellow', pass: 'green', skipped: 'gray', unknown: 'gray' }[ck.bucket];
     const row = el('div', 'prd-sidechk');
-    const d = dot(color);
-    d.title = ck.bucket;
-    row.appendChild(d);
+    if (ck.bucket === 'pending') {
+      row.appendChild(pendingCheckIcon('pending'));
+    } else {
+      const d = dot(color);
+      d.title = ck.bucket;
+      row.appendChild(d);
+    }
     const nm = el('div', 'prd-nm');
     nm.appendChild(el('span', '', ck.name));
     if (ck.workflow) nm.appendChild(el('span', 'prd-wf', '  ' + ck.workflow));
     row.appendChild(nm);
     const dur = ck.bucket === 'pending' ? '' : fmtDur(ck.startedAt, ck.completedAt);
-    if (ck.bucket === 'pending') {
-      const cat = el('span', 'prd-chkcat');
-      cat.setAttribute('aria-label', 'running');
-      cat.title = 'running';
-      row.appendChild(cat);
-    }
     if (dur) row.appendChild(el('span', 'prd-dur', dur));
     if (ck.url) row.appendChild(iconLink('external', 'Details', ck.url));
     return row;
@@ -1407,13 +1757,17 @@
     checks.forEach((c) => { cnt[c.bucket] = (cnt[c.bucket] || 0) + 1; });
     const ci = el('div', 'prd-sec');
     const title = 'Checks (' + checks.length + ')';
-    const head = (color, text) => {
+    const head = (color, text, usePendingSpinner) => {
       const r = el('div', 'prd-row1 prd-chkhead');
-      const ic = el('span', 'prd-chkic c-' + color);
-      ic.title = title;
-      ic.setAttribute('aria-label', title);
-      ic.appendChild(icon('branch', 14));
-      r.appendChild(ic);
+      if (usePendingSpinner) {
+        r.appendChild(pendingCheckIcon(title));
+      } else {
+        const ic = el('span', 'prd-chkic c-' + color);
+        ic.title = title;
+        ic.setAttribute('aria-label', title);
+        ic.appendChild(icon('branch', 14));
+        r.appendChild(ic);
+      }
       r.appendChild(el('b', '', text));
       return r;
     };
@@ -1428,11 +1782,10 @@
       sm.appendChild(head(
         cnt.fail ? 'red' : cnt.pending ? 'yellow' : 'green',
         cnt.fail ? 'Some checks were not successful' : cnt.pending ? 'Checks are running' : 'All checks have passed',
+        !cnt.fail && cnt.pending > 0,
       ));
-      if (cnt.pending) {
-        const cat = el('span', 'prd-chkcat');
-        cat.setAttribute('aria-hidden', 'true');
-        sm.appendChild(cat);
+      if (cnt.fail && cnt.pending) {
+        sm.appendChild(pendingCheckIcon('Checks running'));
       }
       sm.appendChild(el('span', 'prd-meta prd-chkcnt', cnt.pass + '/' + checks.length));
       det.appendChild(sm);
@@ -1458,6 +1811,8 @@
 
     const wrap = el('div', 'prd-convwrap');
     const grid = el('div', 'prd-conv');
+
+    grid.appendChild(renderChecks(d));
 
     const labelsRow = renderLabels(d);
     if (labelsRow) grid.appendChild(labelsRow);
@@ -1526,7 +1881,6 @@
     }
     if (!rows.length && !d.threadsError) tl.appendChild(el('div', 'prd-meta', 'No reviews or comments yet.'));
     rows.forEach((it) => tl.appendChild(it.node()));
-    tl.appendChild(renderChecks(d));
     const cfBox = renderConflict(d);
     if (cfBox) tl.appendChild(cfBox);
     grid.appendChild(tl);
@@ -1536,12 +1890,13 @@
 
   async function refreshCurrent(btn) {
     const n = S.selected;
+    const repo = S.selectedRepo;
     if (!n) return;
     btn.disabled = true;
     btn.classList.add('prd-spin');
     try {
       loadPRs(true);
-      const ok = await loadDetail(n, true);
+      const ok = await loadDetail(n, repo, true);
       if (ok === false) toast('Refresh failed. Check the connection to PR Dashboard service and try again.', 'err', 5000);
     } finally {
       btn.disabled = false;
@@ -1549,7 +1904,7 @@
     }
   }
 
-  async function loadDetail(number, silent) {
+  async function loadDetail(number, repo, silent) {
     const my = ++S.detailReq;
     const pane = $('#prd-pane-conv');
     if (!silent) {
@@ -1557,11 +1912,13 @@
       renderLoading(pane, 'Loading pull request details');
     }
     try {
-      const d = await api('/api/pr?number=' + number);
-      if (my !== S.detailReq || number !== S.selected) return;
+      const targetRepo = repo || S.selectedRepo || '';
+      const qs = targetRepo ? ('&repo=' + encodeURIComponent(targetRepo)) : '';
+      const d = await api('/api/pr?number=' + number + qs);
+      if (my !== S.detailReq || number !== S.selected || (targetRepo && S.selectedRepo && targetRepo.toLowerCase() !== S.selectedRepo.toLowerCase())) return;
       S.detail = d;
       mergeAvatars(d.avatars);
-      const pr = findPR(number);
+      const pr = findPR(number, targetRepo || d.repo);
       if (pr) renderHeaderMeta(pr);
       renderConversation();
       return true;
@@ -1593,9 +1950,10 @@
     ]);
   }
 
-  function selectPR(number) {
-    const pr = findPR(number);
+  function selectPR(number, repo) {
+    const pr = findPR(number, repo);
     if (!pr) return;
+    const rp = prRepo(pr);
     const list = $('#prd-list');
     const main = $('#prd-main');
     const detail = $('#prd-detail');
@@ -1604,15 +1962,19 @@
     syncRefreshBtn();
     if (detail) detail.scrollTop = 0;
     S.selected = number;
+    S.selectedRepo = rp;
     S.detail = null;
     S.lastSelectedSig = prSignature(pr);
     S.tab = 'conv';
     if (root) {
-      root.querySelectorAll('.prd-pr').forEach((n) => n.classList.toggle('active', n.dataset.number === String(number)));
+      root.querySelectorAll('.prd-pr').forEach((n) => {
+        const active = n.dataset.number === String(number) && (!rp || (n.dataset.repo || '').toLowerCase() === rp.toLowerCase());
+        n.classList.toggle('active', active);
+      });
     }
     saveSessionState();
     renderShell(pr);
-    loadDetail(number);
+    loadDetail(number, rp);
   }
 
   function revealList() {
@@ -1627,12 +1989,12 @@
     try {
       const ok = await loadPRs(true);
       if (!ok || !S.selected) return;
-      const pr = findPR(S.selected);
+      const pr = findPR(S.selected, S.selectedRepo);
       const nextSig = prSignature(pr);
       // Only refetch PR detail when list metadata shows an update (e.g. new push, comment, review, or CI change).
       if (nextSig && nextSig !== S.lastSelectedSig) {
         S.lastSelectedSig = nextSig;
-        await loadDetail(S.selected, true);
+        await loadDetail(S.selected, S.selectedRepo, true);
       }
     } finally {
       pollRunning = false;
@@ -1647,12 +2009,15 @@
 
   async function loadConfig() {
     try {
-      const data = await chrome.storage.local.get(['prDashboardUrl', 'prDashboardState']);
+      const data = await chrome.storage.local.get(['prDashboardUrl', 'prDashboardState', 'prDashboardRepo']);
       apiBase = normalizeBaseUrl(data.prDashboardUrl);
       const st = data.prDashboardState;
       const sel = $('#prd-state');
       if (sel && VALID_STATES.includes(st)) {
         sel.value = st;
+      }
+      if (typeof data.prDashboardRepo === 'string' && data.prDashboardRepo.trim()) {
+        S.repo = data.prDashboardRepo.trim();
       }
     } catch (_) {
       apiBase = DEFAULT_API_BASE;
@@ -1666,13 +2031,15 @@
       const sess = data.prDashboardSession;
       if (!sess || !sess.selected) return;
       const n = parseInt(sess.selected, 10);
+      const repo = typeof sess.repo === 'string' ? sess.repo : '';
       if (!n) return;
-      if (!findPR(n)) {
+      if (!findPR(n, repo)) {
         try {
-          setExtraPR(n, pseudoPr(await api('/api/pr?number=' + n)));
+          const qs = repo ? ('&repo=' + encodeURIComponent(repo)) : '';
+          setExtraPR(pseudoPr(await api('/api/pr?number=' + n + qs)));
         } catch (_) { return; }
       }
-      selectPR(n);
+      selectPR(n, repo);
     } catch (_) { /* ignore */ }
   }
 
@@ -1681,7 +2048,8 @@
     booting = true;
     try {
       await loadConfig();
-      const [, listOk] = await Promise.all([loadMeta(), loadPRs(false)]);
+      await loadMeta();
+      const listOk = await loadPRs(false);
       if (listOk && !force) {
         await restoreSession();
       }
@@ -1718,6 +2086,11 @@
     bar.appendChild(rf);
     root.appendChild(bar);
 
+    const repoBar = el('div', 'prd-repos');
+    repoBar.id = 'prd-repos';
+    repoBar.hidden = true;
+    root.appendChild(repoBar);
+
     const main = el('div');
     main.id = 'prd-main';
     const list = el('section');
@@ -1736,12 +2109,12 @@
     // Event listeners
     list.addEventListener('click', (ev) => {
       const item = ev.target.closest('.prd-pr');
-      if (item) selectPR(parseInt(item.dataset.number, 10));
+      if (item) selectPR(parseInt(item.dataset.number, 10), item.dataset.repo || '');
     });
     list.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
         const item = ev.target.closest('.prd-pr');
-        if (item) selectPR(parseInt(item.dataset.number, 10));
+        if (item) selectPR(parseInt(item.dataset.number, 10), item.dataset.repo || '');
       }
     });
 

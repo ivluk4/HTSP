@@ -427,7 +427,7 @@ async function renderPanel() {
     }
 
     await chrome.storage.local.remove([
-      'dedupePatterns', 'htspFeatures', 'prDashboardUrl', 'prDashboardState',
+      'dedupePatterns', 'htspFeatures', 'prDashboardUrl', 'prDashboardState', 'prDashboardRepo',
       'defaultTab', 'themeMode', 'collapsedGroups', 'tabAutoSleepMinutes'
     ]);
     if (chrome.storage.session) {

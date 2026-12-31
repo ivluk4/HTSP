@@ -16,14 +16,43 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="$UNIT_DIR/$NAME.service"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP="$SCRIPT_DIR/pr_dashboard.py"
-REPO="${PR_DASHBOARD_REPO:-$(pwd)}"   # the repository whose PRs are shown
+REPOS="${PR_DASHBOARD_REPOS:-}"
+REPO="${PR_DASHBOARD_REPO:-$(pwd)}"   # fallback single repository
 PORT="${PR_DASHBOARD_PORT:-8765}"
 AUTHOR="${PR_DASHBOARD_AUTHOR:-}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not found in PATH"; }
 
+is_github_slug_or_url() {
+  [[ "$1" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?/?$ ]] \
+    || [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+}
+
+first_local_repo() {
+  if [ -n "$REPOS" ]; then
+    IFS=',' read -ra _items <<< "$REPOS"
+    for item in "${_items[@]}"; do
+      item="$(echo "$item" | xargs)"
+      if [ -n "$item" ] && [ -d "$item" ]; then
+        echo "$item"
+        return 0
+      fi
+    done
+    echo "$SCRIPT_DIR"
+    return 0
+  fi
+  echo "$REPO"
+}
+
 unit_text() {
+  local workdir repo_env
+  workdir="$(first_local_repo)"
+  if [ -n "$REPOS" ]; then
+    repo_env="Environment=PR_DASHBOARD_REPOS=$REPOS"
+  else
+    repo_env="Environment=PR_DASHBOARD_REPO=$REPO"
+  fi
   cat <<EOF
 [Unit]
 Description=Local GitHub-style PR viewer (read-only)
@@ -31,11 +60,11 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=$REPO
+WorkingDirectory=$workdir
 # gh keeps its token in the desktop keyring, which is reached over the session D-Bus.
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-Environment=PR_DASHBOARD_REPO=$REPO
+$repo_env
 Environment=PR_DASHBOARD_PORT=$PORT
 ${AUTHOR:+Environment=PR_DASHBOARD_AUTHOR=$AUTHOR}
 ExecStart=$(command -v python3) -u $APP
@@ -50,7 +79,23 @@ EOF
 cmd_install() {
   need python3; need gh; need systemctl
   [ -f "$APP" ] || die "not found: $APP"
-  git -C "$REPO" rev-parse --show-toplevel >/dev/null 2>&1 || die "not a git repository: $REPO (set PR_DASHBOARD_REPO)"
+  if [ -n "$REPOS" ]; then
+    IFS=',' read -ra _items <<< "$REPOS"
+    local count=0
+    for item in "${_items[@]}"; do
+      item="$(echo "$item" | xargs)"
+      [ -z "$item" ] && continue
+      if [ -d "$item" ]; then
+        git -C "$item" rev-parse --show-toplevel >/dev/null 2>&1 || die "not a git repository: $item"
+      elif ! is_github_slug_or_url "$item"; then
+        die "invalid repo entry: $item (expected local git dir, owner/repo, or https://github.com/owner/repo)"
+      fi
+      count=$((count + 1))
+    done
+    [ "$count" -gt 0 ] || die "PR_DASHBOARD_REPOS is empty"
+  else
+    git -C "$REPO" rev-parse --show-toplevel >/dev/null 2>&1 || die "not a git repository: $REPO (set PR_DASHBOARD_REPO or PR_DASHBOARD_REPOS)"
+  fi
   python3 -c "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())" "$APP" || die "syntax error in $APP"
   gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
 
